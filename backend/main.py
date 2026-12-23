@@ -84,10 +84,23 @@ os.environ.setdefault("JARVIS_PLAY_SYSTEM", "1")
 os.environ.setdefault("JARVIS_LOCAL_CLONE_PREFER", "xtts")
 os.environ.setdefault("JARVIS_LLM_PROVIDER", "ollama")
 
+# Únicas páginas que podem dar ordens ao JARVIS (CORS, HTTP e WebSocket).
+ALLOWED_ORIGINS = (
+    "http://127.0.0.1:3000", "http://localhost:3000",
+    "http://127.0.0.1:8000", "http://localhost:8000",
+    "tauri://localhost", "https://tauri.localhost", "http://tauri.localhost",
+)
+
+
+def _origin_allowed(origin: str | None) -> bool:
+    """Sem Origin = cliente local que não é navegador; navegadores sempre o enviam."""
+    return not origin or origin in ALLOWED_ORIGINS
+
+
 app = FastAPI(title="JARVIS Pro Backend")
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=ALLOWED_ORIGINS,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -130,6 +143,10 @@ async def heal_status():
 @app.middleware("http")
 async def _private_network_cors(request, call_next):
     """WebView2 (Tauri) exige este header ao chamar 127.0.0.1:8000 de localhost:3000."""
+    # Um site externo aberto no navegador não pode dar ordens ao computador.
+    if request.method not in {"GET", "HEAD", "OPTIONS"}:
+        if not _origin_allowed(request.headers.get("origin")):
+            return Response("Origem não autorizada",status_code=403)
     response = await call_next(request)
     response.headers["Access-Control-Allow-Private-Network"] = "true"
     return response
@@ -364,6 +381,10 @@ async def health(probe: bool = False):
 # ============================================================
 @app.websocket("/ws")
 async def ws(websocket: WebSocket):
+    # O middleware HTTP não cobre WebSocket: a origem é conferida aqui, antes do accept.
+    if not _origin_allowed(websocket.headers.get("origin")):
+        await websocket.close(code=1008)
+        return
     await websocket.accept()
     _clients.add(websocket)
     try:
